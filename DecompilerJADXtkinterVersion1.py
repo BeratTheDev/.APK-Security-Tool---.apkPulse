@@ -566,7 +566,7 @@ class JADXExplorer:
     def select_directory(self):
         directory = filedialog.askdirectory(
             title="Select JADX Decompiled Project",
-            initialdir="/home/berat/İndirilenler"
+            initialdir=str(Path.home() / "Downloads")
         )
 
         if not directory:
