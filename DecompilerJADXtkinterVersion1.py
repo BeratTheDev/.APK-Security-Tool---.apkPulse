@@ -1,620 +1,626 @@
+
 import tkinter as tk
-import customtkinter as ctk
-from tkinter import ttk
-from tkinter import filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 import re
 
-
-BG = "#121212"
-SIDEBAR_BG = "#1C1C1C"
-EDITOR_BG = "#121212"
-
-COLORS = {
-    "keyword": "#C792EA",
-    "string": "#C3E88D",
-    "comment": "#676E95",
-    "annotation": "#FFCB6B",
-    "number": "#F78C6C",
-    "type": "#82AAFF",
-}
+BG = "#eeeeee"
+PANEL = "#f5f5f5"
+DARK = "#d8d8d8"
+BORDER = "#999999"
+TEXT = "#202020"
+MUTED = "#777777"
+SELECT = "#c5c5c5"
 
 
-def select_directory(notebook, close_sidebar):
+class JADXProject:
+    def __init__(self, notebook, directory, console):
+        self.directory = Path(directory)
+        self.console = console
+        self.frame = tk.Frame(notebook, bg=BG)
+        self.file_paths = {}
+        self.populated = set()
 
-    directory = filedialog.askdirectory(
-        title="Select JADX Output Folder"
-    )
+        self.build_ui()
+        self.load_root()
 
-    if not directory:
-        return
+    def log(self, message):
+        self.console.configure(state="normal")
+        self.console.insert("end", message + "\n")
+        self.console.see("end")
+        self.console.configure(state="disabled")
 
-    source_path = Path(directory) / "sources"
+    def build_ui(self):
+        self.frame.rowconfigure(0, weight=1)
+        self.frame.columnconfigure(0, weight=1)
 
-    if not source_path.is_dir():
-        messagebox.showerror(
-            "Error",
-            "Sources folder not found!"
+        main = tk.PanedWindow(
+            self.frame,
+            orient="horizontal",
+            sashwidth=5,
+            bg=BORDER,
+            bd=0
         )
-        return
+        main.grid(row=0, column=0, sticky="nsew")
 
-    # CREATE TAB
+        # PROJECT TREE
+        left = tk.Frame(main, bg=PANEL, width=260)
+        main.add(left, minsize=190)
 
-    tab = tk.Frame(
-        notebook,
-        bg=BG
-    )
+        tk.Label(
+            left,
+            text="PROJECT TREE",
+            bg=DARK,
+            fg=TEXT,
+            anchor="w",
+            padx=8,
+            pady=6,
+            font=("Arial", 9, "bold")
+        ).pack(fill="x")
 
-    notebook.add(
-        tab,
-        text=Path(directory).name
-    )
+        self.tree = ttk.Treeview(left, show="tree")
+        self.tree.pack(fill="both", expand=True)
 
-    notebook.select(tab)
+        self.tree.bind("<<TreeviewOpen>>", self.expand_directory)
+        self.tree.bind("<Double-1>", self.open_file)
 
-    # CLOSE SIDEBAR
+        # CLASS OUTLINE
+        center = tk.Frame(main, bg=PANEL, width=250)
+        main.add(center, minsize=180)
 
-    close_sidebar()
+        tk.Label(
+            center,
+            text="CLASS OUTLINE",
+            bg=DARK,
+            fg=TEXT,
+            anchor="w",
+            padx=8,
+            pady=6,
+            font=("Arial", 9, "bold")
+        ).pack(fill="x")
 
-    # MAIN LAYOUT
+        self.outline = ttk.Treeview(center, show="tree")
+        self.outline.pack(fill="both", expand=True)
+        self.outline.bind("<Double-1>", self.goto_symbol)
 
-    main_frame = tk.Frame(
-        tab,
-        bg=BG
-    )
+        # SOURCE CODE
+        right = tk.Frame(main, bg=PANEL)
+        main.add(right, minsize=350)
 
-    main_frame.pack(
-        fill="both",
-        expand=True
-    )
+        tk.Label(
+            right,
+            text="DECOMPILED SOURCE",
+            bg=DARK,
+            fg=TEXT,
+            anchor="w",
+            padx=8,
+            pady=6,
+            font=("Arial", 9, "bold")
+        ).pack(fill="x")
 
-    # EXPLORER
+        code_container = tk.Frame(right, bg=BG)
+        code_container.pack(fill="both", expand=True)
 
-    explorer_frame = tk.Frame(
-        main_frame,
-        bg=BG,
-        width=350
-    )
+        self.line_numbers = tk.Text(
+            code_container,
+            width=5,
+            bg="#e2e2e2",
+            fg=MUTED,
+            font=("Consolas", 10),
+            state="disabled",
+            bd=0,
+            padx=5,
+            wrap="none"
+        )
+        self.line_numbers.pack(side="left", fill="y")
 
-    explorer_frame.pack(
-        side="left",
-        fill="y"
-    )
+        self.code = tk.Text(
+            code_container,
+            bg="#ffffff",
+            fg=TEXT,
+            insertbackground=TEXT,
+            selectbackground=SELECT,
+            font=("Consolas", 10),
+            wrap="none",
+            undo=False,
+            bd=0,
+            padx=8,
+            pady=5
+        )
+        self.code.pack(side="left", fill="both", expand=True)
 
-    explorer_frame.pack_propagate(False)
+        scrollbar_y = ttk.Scrollbar(
+            code_container,
+            orient="vertical",
+            command=self.sync_scroll
+        )
+        scrollbar_y.pack(side="right", fill="y")
 
-    explorer = ttk.Treeview(
-        explorer_frame,
-        show="tree"
-    )
+        scrollbar_x = ttk.Scrollbar(
+            right,
+            orient="horizontal",
+            command=self.code.xview
+        )
+        scrollbar_x.pack(fill="x")
 
-    explorer.pack(
-        side="left",
-        fill="both",
-        expand=True
-    )
+        self.code.configure(yscrollcommand=self.update_scroll)
 
-    explorer_scrollbar = ttk.Scrollbar(
-        explorer_frame,
-        orient="vertical",
-        command=explorer.yview
-    )
+        self.code.bind("<KeyRelease>", self.update_line_numbers)
+        self.code.bind("<MouseWheel>", self.update_line_numbers)
 
-    explorer_scrollbar.pack(
-        side="right",
-        fill="y"
-    )
-
-    explorer.configure(
-        yscrollcommand=explorer_scrollbar.set
-    )
-
-    # EDITOR
-
-    editor_frame = tk.Frame(
-        main_frame,
-        bg=BG
-    )
-
-    editor_frame.pack(
-        side="right",
-        fill="both",
-        expand=True
-    )
-
-    file_label = tk.Label(
-        editor_frame,
-        text="Select a Java file",
-        bg=BG,
-        fg="#AAAAAA",
-        anchor="w",
-        padx=10
-    )
-
-    file_label.pack(
-        fill="x",
-        pady=5
-    )
-
-    code_frame = tk.Frame(
-        editor_frame,
-        bg=EDITOR_BG
-    )
-
-    code_frame.pack(
-        fill="both",
-        expand=True
-    )
-
-    code_editor = tk.Text(
-        code_frame,
-        bg=EDITOR_BG,
-        fg="#D4D4D4",
-        insertbackground="white",
-        selectbackground="#303030",
-        font=("Consolas", 11),
-        wrap="none",
-        borderwidth=0,
-        padx=10,
-        pady=10,
-        undo=False
-    )
-
-    code_editor.pack(
-        side="left",
-        fill="both",
-        expand=True
-    )
-
-    # SCROLLBARS
-
-    vertical_scrollbar = ttk.Scrollbar(
-        code_frame,
-        orient="vertical",
-        command=code_editor.yview
-    )
-
-    vertical_scrollbar.pack(
-        side="right",
-        fill="y"
-    )
-
-    horizontal_scrollbar = ttk.Scrollbar(
-        editor_frame,
-        orient="horizontal",
-        command=code_editor.xview
-    )
-
-    horizontal_scrollbar.pack(
-        side="bottom",
-        fill="x"
-    )
-
-    code_editor.configure(
-        yscrollcommand=vertical_scrollbar.set,
-        xscrollcommand=horizontal_scrollbar.set
-    )
-
-    code_editor.configure(state="disabled")
-
-    # SYNTAX HIGHLIGHTING
-
-    code_editor.tag_configure(
-        "keyword",
-        foreground=COLORS["keyword"]
-    )
-
-    code_editor.tag_configure(
-        "string",
-        foreground=COLORS["string"]
-    )
-
-    code_editor.tag_configure(
-        "comment",
-        foreground=COLORS["comment"]
-    )
-
-    code_editor.tag_configure(
-        "annotation",
-        foreground=COLORS["annotation"]
-    )
-
-    code_editor.tag_configure(
-        "number",
-        foreground=COLORS["number"]
-    )
-
-    code_editor.tag_configure(
-        "type",
-        foreground=COLORS["type"]
-    )
-
-    keywords = (
-        r"\b(?:public|private|protected|static|final|"
-        r"void|class|interface|enum|extends|implements|"
-        r"return|new|if|else|for|while|do|switch|case|"
-        r"break|continue|try|catch|finally|throw|throws|"
-        r"import|package|this|super|abstract|synchronized|"
-        r"volatile|transient|native|instanceof|"
-        r"true|false|null)\b"
-    )
-
-    types = (
-        r"\b(?:int|long|short|byte|float|double|char|"
-        r"boolean|String|Object|Integer|Boolean|"
-        r"List|ArrayList|Map|HashMap|Set|void)\b"
-    )
-
-    patterns = [
-        ("comment", r"//[^\n]*|/\*[\s\S]*?\*/"),
-        ("string", r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''),
-        ("annotation", r"@\w+"),
-        ("keyword", keywords),
-        ("type", types),
-        ("number", r"\b\d+(?:\.\d+)?\b"),
-    ]
-
-    def highlight_code():
-
-        code_editor.tag_remove(
-            "keyword", "1.0", "end"
+        # SYNTAX COLORS
+        self.code.tag_configure(
+            "keyword",
+            foreground="#d2691e",
+            font=("Consolas", 10, "bold")
         )
 
-        for tag in COLORS:
-            code_editor.tag_remove(
-                tag,
-                "1.0",
-                "end"
+        self.code.tag_configure(
+            "string",
+            foreground="#228b22"
+        )
+
+        self.code.tag_configure(
+            "comment",
+            foreground="#888888"
+        )
+
+        self.code.tag_configure(
+            "number",
+            foreground="#c0392b"
+        )
+
+        self.code.tag_configure(
+            "class",
+            foreground="#2874a6",
+            font=("Consolas", 10, "bold")
+        )
+
+        self.code.tag_configure(
+            "function",
+            foreground="#884ea0"
+        )
+
+        self.code.tag_configure(
+            "annotation",
+            foreground="#795548"
+        )
+
+    def load_root(self):
+        root_id = self.tree.insert(
+            "",
+            "end",
+            text=self.directory.name or str(self.directory),
+            open=True
+        )
+
+        self.file_paths[root_id] = self.directory
+        self.insert_children(root_id, self.directory)
+
+    def get_file_icon(self, path):
+        icons = {
+            ".java": "☕ ",
+            ".kt": "🟣 ",
+            ".xml": "📄 ",
+            ".json": "📋 ",
+            ".smali": "▤ ",
+            ".txt": "📄 "
+        }
+
+        return icons.get(path.suffix.lower(), "📄 ")
+
+    def insert_children(self, parent_id, directory):
+        try:
+            entries = sorted(
+                directory.iterdir(),
+                key=lambda p: (p.is_file(), p.name.lower())
             )
 
-        content = code_editor.get(
-            "1.0",
-            "end-1c"
-        )
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
 
-        # Match tokens while ignoring keywords inside
-        # comments and strings.
+                if entry.is_dir():
+                    item = self.tree.insert(
+                        parent_id,
+                        "end",
+                        text="📁 " + entry.name
+                    )
 
-        combined_pattern = re.compile(
-            "|".join(
-                f"(?P<{name}>{pattern})"
-                for name, pattern in patterns
-            )
-        )
+                    self.file_paths[item] = entry
+                    self.tree.insert(item, "end", text="Loading...")
 
-        for match in combined_pattern.finditer(content):
+                elif entry.suffix.lower() in (
+                    ".java", ".kt", ".xml",
+                    ".json", ".smali", ".txt"
+                ):
+                    item = self.tree.insert(
+                        parent_id,
+                        "end",
+                        text=self.get_file_icon(entry) + entry.name
+                    )
 
-            tag = match.lastgroup
+                    self.file_paths[item] = entry
 
-            start = f"1.0+{match.start()}c"
-            end = f"1.0+{match.end()}c"
+        except PermissionError:
+            self.log(f"Permission denied: {directory}")
 
-            code_editor.tag_add(
-                tag,
-                start,
-                end
-            )
+    def expand_directory(self, event=None):
+        item = self.tree.focus()
 
-    # FILE PATH STORAGE
-
-    file_paths = {}
-
-    # OPEN JAVA FILE
-
-    def open_file(event):
-
-        selected_item = explorer.selection()
-
-        if not selected_item:
+        if item in self.populated:
             return
 
-        item_id = selected_item[0]
+        path = self.file_paths.get(item)
 
-        if item_id not in file_paths:
+        if not path or not path.is_dir():
             return
 
-        file_path = file_paths[item_id]
+        self.tree.delete(*self.tree.get_children(item))
+        self.insert_children(item, path)
+        self.populated.add(item)
 
-        if not file_path.is_file():
+    def open_file(self, event=None):
+        selected = self.tree.selection()
+
+        if not selected:
             return
 
-        if file_path.suffix.lower() != ".java":
+        path = self.file_paths.get(selected[0])
+
+        if not path or not path.is_file():
             return
 
         try:
-
-            content = file_path.read_text(
+            content = path.read_text(
                 encoding="utf-8",
                 errors="replace"
             )
 
-            code_editor.configure(
-                state="normal"
-            )
+            self.code.delete("1.0", "end")
+            self.code.insert("1.0", content)
 
-            code_editor.delete(
-                "1.0",
-                "end"
-            )
+            self.update_line_numbers()
+            self.highlight_code(path.suffix.lower())
+            self.update_outline(content)
 
-            code_editor.insert(
-                "1.0",
-                content
-            )
-
-            highlight_code()
-
-            code_editor.configure(
-                state="disabled"
-            )
-
-            file_label.configure(
-                text=str(file_path)
-            )
+            self.log(f"Opened: {path.name}")
 
         except OSError as error:
+            messagebox.showerror("File Error", str(error))
 
-            messagebox.showerror(
-                "File Error",
-                str(error)
-            )
+    def highlight_code(self, extension):
+        content = self.code.get("1.0", "end-1c")
 
-    explorer.bind(
-        "<<TreeviewSelect>>",
-        open_file
-    )
+        tags = (
+            "keyword", "string", "comment",
+            "number", "class", "function", "annotation"
+        )
 
-    # BUILD EXPLORER
+        for tag in tags:
+            self.code.tag_remove(tag, "1.0", "end")
 
-    root_node = explorer.insert(
-        "",
-        "end",
-        text="📁 sources",
-        open=True
-    )
+        if extension not in (".java", ".kt"):
+            return
 
-    file_paths[root_node] = source_path
+        patterns = {
+            "comment": r"//.*?$|/\*[\s\S]*?\*/",
+            "string": r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+            "annotation": r"@\w+",
+            "keyword": (
+                r"\b(public|private|protected|static|final|"
+                r"abstract|class|interface|enum|extends|implements|"
+                r"void|int|long|short|byte|float|double|boolean|"
+                r"char|return|if|else|switch|case|break|continue|"
+                r"for|while|do|new|this|super|import|package|"
+                r"try|catch|finally|throw|throws|synchronized|"
+                r"volatile|transient|native|instanceof|"
+                r"fun|val|var|object|companion|override|"
+                r"open|data|sealed|when|is|in|as|"
+                r"lateinit|by|suspend|internal|"
+                r"const|typealias|init)\b"
+            ),
+            "class": r"\b[A-Z][A-Za-z0-9_]*\b",
+            "function": r"\b[A-Za-z_]\w*(?=\s*\()",
+            "number": r"\b\d+(?:\.\d+)?\b"
+        }
 
-    def add_directory(parent, path):
-
-        try:
-
-            items = sorted(
-                path.iterdir(),
-                key=lambda item: (
-                    item.is_file(),
-                    item.name.lower()
+        # Apply comments and strings first.
+        for tag in ("comment", "string"):
+            for match in re.finditer(
+                patterns[tag], content, re.MULTILINE
+            ):
+                self.code.tag_add(
+                    tag,
+                    f"1.0+{match.start()}c",
+                    f"1.0+{match.end()}c"
                 )
+
+        # Apply remaining syntax tags.
+        for tag in (
+            "annotation", "keyword", "class",
+            "function", "number"
+        ):
+            for match in re.finditer(
+                patterns[tag], content, re.MULTILINE
+            ):
+                start = match.start()
+                end = match.end()
+
+                # Do not color inside comments or strings.
+                index = self.code.index(f"1.0+{start}c")
+
+                if self.code.tag_names(index):
+                    existing = self.code.tag_names(index)
+
+                    if "comment" in existing or "string" in existing:
+                        continue
+
+                self.code.tag_add(
+                    tag,
+                    f"1.0+{start}c",
+                    f"1.0+{end}c"
+                )
+
+    def update_outline(self, content):
+        self.outline.delete(*self.outline.get_children())
+
+        patterns = [
+            (r"\bclass\s+(\w+)", "Class"),
+            (r"\binterface\s+(\w+)", "Interface"),
+            (r"\benum\s+(\w+)", "Enum"),
+            (r"\bfun\s+(\w+)\s*\(", "Function"),
+            (r"\b(?:public|private|protected|static|final|\s)*\s+\w+\s+(\w+)\s*\([^;]*\)\s*\{", "Method")
+        ]
+
+        for line_number, line in enumerate(content.splitlines(), 1):
+            for pattern, kind in patterns:
+                match = re.search(pattern, line)
+
+                if match:
+                    self.outline.insert(
+                        "",
+                        "end",
+                        text=f"{kind}: {match.group(1)}",
+                        values=(line_number,)
+                    )
+
+    def goto_symbol(self, event=None):
+        selected = self.outline.selection()
+
+        if not selected:
+            return
+
+        line = self.outline.item(selected[0], "values")
+
+        if line:
+            self.code.see(f"{line[0]}.0")
+            self.code.mark_set("insert", f"{line[0]}.0")
+            self.code.focus_set()
+
+    def update_line_numbers(self, event=None):
+        self.line_numbers.configure(state="normal")
+        self.line_numbers.delete("1.0", "end")
+
+        total_lines = int(
+            self.code.index("end-1c").split(".")[0]
+        )
+
+        numbers = "\n".join(
+            str(number) for number in range(1, total_lines + 1)
+        )
+
+        self.line_numbers.insert("1.0", numbers)
+        self.line_numbers.configure(state="disabled")
+
+    def sync_scroll(self, *args):
+        self.code.yview(*args)
+        self.line_numbers.yview(*args)
+
+    def update_scroll(self, *args):
+        self.line_numbers.yview_moveto(args[0])
+        self.code.yview_moveto(args[0])
+
+
+class JADXExplorer:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title("apkPulse - CodeBrowser")
+        self.root.geometry("1350x850")
+        self.root.minsize(900, 600)
+        self.root.configure(bg=BG)
+
+        self.projects = []
+
+        self.configure_style()
+        self.build_menu()
+        self.build_toolbar()
+        self.build_workspace()
+        self.build_console()
+        self.build_status()
+
+    def configure_style(self):
+        style = ttk.Style()
+        style.theme_use("clam")
+
+        style.configure(
+            "TNotebook",
+            background=BG,
+            borderwidth=0
+        )
+
+        style.configure(
+            "TNotebook.Tab",
+            background=DARK,
+            foreground=TEXT,
+            padding=(12, 5)
+        )
+
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", "#ffffff")],
+            foreground=[("selected", TEXT)]
+        )
+
+        style.configure(
+            "Treeview",
+            background="#ffffff",
+            foreground=TEXT,
+            fieldbackground="#ffffff",
+            rowheight=23,
+            borderwidth=0,
+            font=("Arial", 9)
+        )
+
+        style.map(
+            "Treeview",
+            background=[("selected", SELECT)],
+            foreground=[("selected", TEXT)]
+        )
+
+    def build_menu(self):
+        menu = tk.Menu(
+            self.root,
+            bg=BG,
+            fg=TEXT,
+            activebackground=SELECT
+        )
+
+        file_menu = tk.Menu(menu, tearoff=0)
+
+        file_menu.add_command(
+            label="Open Decompiled Project",
+            command=self.select_directory
+        )
+
+        file_menu.add_separator()
+
+        file_menu.add_command(
+            label="Exit",
+            command=self.root.destroy
+        )
+
+        menu.add_cascade(label="File", menu=file_menu)
+        self.root.config(menu=menu)
+
+    def build_toolbar(self):
+        toolbar = tk.Frame(
+            self.root,
+            bg=DARK,
+            height=36
+        )
+        toolbar.pack(fill="x")
+
+        tk.Label(
+            toolbar,
+            text="apkPulse | JADX CodeBrowser",
+            bg=DARK,
+            fg=TEXT,
+            font=("Arial", 10, "bold")
+        ).pack(side="left", padx=10, pady=5)
+
+    def build_workspace(self):
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(
+            fill="both",
+            expand=True,
+            padx=5,
+            pady=3
+        )
+
+    def build_console(self):
+        console_frame = tk.Frame(self.root, bg=PANEL)
+        console_frame.pack(fill="x", padx=5, pady=2)
+
+        tk.Label(
+            console_frame,
+            text="CONSOLE",
+            bg=DARK,
+            fg=TEXT,
+            anchor="w",
+            padx=8
+        ).pack(fill="x")
+
+        self.console = tk.Text(
+            console_frame,
+            height=6,
+            bg="#ffffff",
+            fg=TEXT,
+            font=("Consolas", 9),
+            bd=0,
+            state="disabled"
+        )
+        self.console.pack(fill="x")
+
+    def build_status(self):
+        self.status = tk.Label(
+            self.root,
+            text="Ready",
+            bg=DARK,
+            fg=TEXT,
+            anchor="w",
+            padx=8
+        )
+        self.status.pack(fill="x", side="bottom")
+
+    def select_directory(self):
+        directory = filedialog.askdirectory(
+            title="Select JADX Decompiled Project",
+            initialdir="/home/berat/İndirilenler"
+        )
+
+        if not directory:
+            return
+
+        selected = Path(directory)
+
+        if selected.name.lower() == "sources":
+            source_directory = selected
+
+        elif (selected / "sources").is_dir():
+            source_directory = selected / "sources"
+
+        else:
+            has_sources = any(selected.rglob("*.java")) or any(
+                selected.rglob("*.kt")
             )
 
-            for item in items:
+            if not has_sources:
+                messagebox.showerror(
+                    "Invalid Directory",
+                    "No JADX source files found."
+                )
+                return
 
-                if item.is_dir():
+            source_directory = selected
 
-                    folder_node = explorer.insert(
-                        parent,
-                        "end",
-                        text=f"📁 {item.name}",
-                        open=False
-                    )
+        project = JADXProject(
+            self.notebook,
+            source_directory,
+            self.console
+        )
 
-                    file_paths[folder_node] = item
+        self.projects.append(project)
 
-                    add_directory(
-                        folder_node,
-                        item
-                    )
+        self.notebook.add(
+            project.frame,
+            text=selected.name
+        )
 
-                elif item.suffix.lower() == ".java":
+        self.notebook.select(project.frame)
 
-                    file_node = explorer.insert(
-                        parent,
-                        "end",
-                        text=f"☕ {item.name}"
-                    )
+        self.status.configure(
+            text=f"Project: {source_directory}"
+        )
 
-                    file_paths[file_node] = item
-
-        except PermissionError:
-            pass
-
-    add_directory(
-        root_node,
-        source_path
-    )
+    def run(self):
+        self.root.mainloop()
 
 
 def JADXanalysis():
+    app = JADXExplorer()
+    app.run()
 
-    ctk.set_appearance_mode("dark")
-
-    root = tk.Tk()
-
-    root.title(".APK analytics")
-    root.configure(bg=BG)
-    root.geometry("1800x900")
-    root.resizable(False, False)
-
-    # NOTEBOOK STYLE
-
-    style = ttk.Style()
-    style.theme_use("clam")
-
-    style.configure(
-        "TNotebook",
-        background=BG,
-        borderwidth=0
-    )
-
-    style.configure(
-        "TNotebook.Tab",
-        background="#1C1C1C",
-        foreground="white",
-        padding=[15, 6],
-        borderwidth=0
-    )
-
-    style.map(
-        "TNotebook.Tab",
-        background=[
-            ("selected", BG)
-        ],
-        foreground=[
-            ("selected", "white")
-        ]
-    )
-
-    # TREEVIEW STYLE
-
-    style.configure(
-        "Treeview",
-        background=BG,
-        foreground="#D4D4D4",
-        fieldbackground=BG,
-        borderwidth=0,
-        rowheight=27,
-        font=("Consolas", 10)
-    )
-
-    style.map(
-        "Treeview",
-        background=[
-            ("selected", "#303030")
-        ],
-        foreground=[
-            ("selected", "white")
-        ]
-    )
-
-    # NOTEBOOK
-
-    notebook = ttk.Notebook(root)
-
-    notebook.pack(
-        fill="both",
-        expand=True
-    )
-
-    # SIDEBAR SETTINGS
-
-    SIDEBAR_WIDTH = 320
-    ANIMATION_SPEED = 25
-    ANIMATION_DELAY = 10
-    EDGE_TRIGGER = 8
-
-    sidebar_x = -SIDEBAR_WIDTH
-    hidden_x = -SIDEBAR_WIDTH
-    visible_x = 0
-    target_x = hidden_x
-
-    animation_job = None
-
-    # SIDEBAR
-
-    sidebar = tk.Frame(
-        root,
-        bg=SIDEBAR_BG
-    )
-
-    sidebar.place(
-        x=sidebar_x,
-        y=0,
-        width=SIDEBAR_WIDTH,
-        relheight=1
-    )
-
-    # SIDEBAR ANIMATION
-
-    def animate_sidebar():
-
-        nonlocal sidebar_x, animation_job
-
-        if sidebar_x < target_x:
-
-            sidebar_x = min(
-                sidebar_x + ANIMATION_SPEED,
-                target_x
-            )
-
-        elif sidebar_x > target_x:
-
-            sidebar_x = max(
-                sidebar_x - ANIMATION_SPEED,
-                target_x
-            )
-
-        sidebar.place_configure(
-            x=sidebar_x
-        )
-
-        if sidebar_x != target_x:
-
-            animation_job = root.after(
-                ANIMATION_DELAY,
-                animate_sidebar
-            )
-
-        else:
-
-            animation_job = None
-
-    # OPEN / CLOSE SIDEBAR
-
-    def slide_sidebar(show):
-
-        nonlocal target_x, animation_job
-
-        new_target = visible_x if show else hidden_x
-
-        if new_target == target_x:
-            return
-
-        target_x = new_target
-
-        if animation_job is None:
-            animate_sidebar()
-
-    # MOUSE TRACKING
-
-    def on_mouse_move(event):
-
-        mouse_x = root.winfo_pointerx() - root.winfo_rootx()
-
-        if mouse_x <= EDGE_TRIGGER:
-
-            slide_sidebar(True)
-
-        elif mouse_x > SIDEBAR_WIDTH:
-
-            slide_sidebar(False)
-
-    root.bind_all(
-        "<Motion>",
-        on_mouse_move
-    )
-
-    # SELECT FOLDER BUTTON
-
-    button = ctk.CTkButton(
-        sidebar,
-        text="Select Folder",
-        command=lambda: select_directory(
-            notebook,
-            lambda: slide_sidebar(False)
-        ),
-        fg_color="#121212",
-        hover_color="#303030",
-        text_color="white",
-        width=250,
-        height=40,
-        corner_radius=5
-    )
-
-    button.place(
-        x=30,
-        y=10
-    )
-    root.mainloop()
 
 if __name__ == "__main__":
     JADXanalysis()
