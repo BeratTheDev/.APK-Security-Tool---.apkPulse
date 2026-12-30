@@ -11,7 +11,7 @@ apkPulse_command_list = {
     "--help": "Show the help menu.",
     "ls": "Show available APK files.",
     "scan <path>": "Scan an APK file.",
-    ".apkSource": "APK source feature (not implemented yet).",
+    ".apkSource": "APK source feature.",
     "exit": "Exit apkPulse."
 }
 
